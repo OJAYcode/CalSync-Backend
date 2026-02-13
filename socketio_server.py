@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""
+Socket.IO Signaling Server for CalSync Video Conferencing
+Handles WebRTC signaling, participant tracking, and real-time chat
+"""
+
+from flask_socketio import SocketIO, emit, join_room, leave_room
+from flask import request
+from database import db
+from bson import ObjectId
+from datetime import datetime
+
+socketio = SocketIO(cors_allowed_origins="*", async_mode='threading')
+
+# Store active peer connections: { meeting_code: { peer_id: { user_id, socket_id, display_name } } }
+active_peers = {}
+
+
+@socketio.on('connect')
+def handle_connect():
+    print(f"✅ Client connected: {request.sid}")
+    emit('connected', {'sid': request.sid})
+
+
+@socketio.on('disconnect')
+def handle_disconnect():
+    print(f"❌ Client disconnected: {request.sid}")
+    meeting_participants = db.get_collection('meeting_participants')
+
+    # Find and remove from active peers
+    for meeting_code, peers in list(active_peers.items()):
+        for peer_id, info in list(peers.items()):
+            if info['socket_id'] == request.sid:
+                # Update participant left_at time
+                participant = meeting_participants.find_one({
+                    "peer_id": peer_id,
+                    "left_at": None
+                })
+
+                if participant:
+                    joined_at = participant.get('joined_at')
+                    left_at = datetime.utcnow()
+                    duration = (left_at - joined_at).total_seconds() if joined_at else 0
+
+                    meeting_participants.update_one(
+                        {"_id": participant['_id']},
+                        {"$set": {
+                            "left_at": left_at,
+                            "duration_seconds": int(duration)
+                        }}
+                    )
+
+                del peers[peer_id]
+
+                # Notify others
+                emit('user-left', {'peer_id': peer_id}, room=meeting_code)
+
+                # Clean up empty rooms
+                if not peers:
+                    del active_peers[meeting_code]
+                break
+
+
+@socketio.on('join-meeting')
+def handle_join_meeting(data):
+    """
+    User joins a meeting room
+    data = { meeting_code, user_id, peer_id, display_name }
+    """
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+    user_id = data.get('user_id')
+    display_name = data.get('display_name')
+
+    meetings = db.get_collection('meetings')
+    meeting_participants = db.get_collection('meeting_participants')
+
+    # Validate meeting exists
+    meeting = meetings.find_one({"meeting_code": meeting_code})
+    if not meeting:
+        emit('error', {'message': 'Meeting not found'})
+        return
+
+    # Create participant record
+    participant_doc = {
+        "meeting_id": meeting['_id'],
+        "user_id": ObjectId(user_id) if user_id else None,
+        "guest_name": display_name if not user_id else None,
+        "peer_id": peer_id,
+        "joined_at": datetime.utcnow(),
+        "left_at": None,
+        "duration_seconds": None,
+        "is_host": (str(meeting['host_user_id']) == str(user_id)) if user_id else False,
+        "is_moderator": False,
+        "camera_enabled": True,
+        "microphone_enabled": True,
+        "screen_sharing_enabled": False
+    }
+
+    meeting_participants.insert_one(participant_doc)
+
+    # Join Socket.IO room
+    join_room(meeting_code)
+
+    # Store peer info
+    if meeting_code not in active_peers:
+        active_peers[meeting_code] = {}
+    active_peers[meeting_code][peer_id] = {
+        'user_id': user_id,
+        'socket_id': request.sid,
+        'display_name': display_name
+    }
+
+    # Notify existing participants
+    emit('user-joined', {
+        'peer_id': peer_id,
+        'user_id': user_id,
+        'display_name': display_name
+    }, room=meeting_code, skip_sid=request.sid)
+
+    # Send list of existing participants to new user
+    existing_peers = [
+        {'peer_id': pid, 'user_id': info['user_id'], 'display_name': info['display_name']}
+        for pid, info in active_peers[meeting_code].items()
+        if pid != peer_id
+    ]
+    emit('existing-participants', {'participants': existing_peers})
+
+
+@socketio.on('leave-meeting')
+def handle_leave_meeting(data):
+    """User leaves meeting"""
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+
+    meeting_participants = db.get_collection('meeting_participants')
+
+    # Update participant record
+    participant = meeting_participants.find_one({
+        "peer_id": peer_id,
+        "left_at": None
+    })
+
+    if participant:
+        joined_at = participant.get('joined_at')
+        left_at = datetime.utcnow()
+        duration = (left_at - joined_at).total_seconds() if joined_at else 0
+
+        meeting_participants.update_one(
+            {"_id": participant['_id']},
+            {"$set": {
+                "left_at": left_at,
+                "duration_seconds": int(duration)
+            }}
+        )
+
+    # Remove from active_peers
+    if meeting_code in active_peers and peer_id in active_peers[meeting_code]:
+        del active_peers[meeting_code][peer_id]
+        if not active_peers[meeting_code]:
+            del active_peers[meeting_code]
+
+    # Leave Socket.IO room
+    leave_room(meeting_code)
+
+    # Notify others
+    emit('user-left', {'peer_id': peer_id}, room=meeting_code)
+
+
+@socketio.on('webrtc-offer')
+def handle_webrtc_offer(data):
+    """Forward WebRTC offer to specific peer"""
+    target_peer_id = data.get('target_peer_id')
+    offer = data.get('offer')
+    sender_peer_id = data.get('sender_peer_id')
+    meeting_code = data.get('meeting_code')
+
+    if meeting_code in active_peers and target_peer_id in active_peers[meeting_code]:
+        target_sid = active_peers[meeting_code][target_peer_id]['socket_id']
+        emit('webrtc-offer', {
+            'offer': offer,
+            'sender_peer_id': sender_peer_id
+        }, room=target_sid)
+
+
+@socketio.on('webrtc-answer')
+def handle_webrtc_answer(data):
+    """Forward WebRTC answer"""
+    target_peer_id = data.get('target_peer_id')
+    answer = data.get('answer')
+    sender_peer_id = data.get('sender_peer_id')
+    meeting_code = data.get('meeting_code')
+
+    if meeting_code in active_peers and target_peer_id in active_peers[meeting_code]:
+        target_sid = active_peers[meeting_code][target_peer_id]['socket_id']
+        emit('webrtc-answer', {
+            'answer': answer,
+            'sender_peer_id': sender_peer_id
+        }, room=target_sid)
+
+
+@socketio.on('webrtc-ice-candidate')
+def handle_ice_candidate(data):
+    """Forward ICE candidate"""
+    target_peer_id = data.get('target_peer_id')
+    candidate = data.get('candidate')
+    sender_peer_id = data.get('sender_peer_id')
+    meeting_code = data.get('meeting_code')
+
+    if meeting_code in active_peers and target_peer_id in active_peers[meeting_code]:
+        target_sid = active_peers[meeting_code][target_peer_id]['socket_id']
+        emit('webrtc-ice-candidate', {
+            'candidate': candidate,
+            'sender_peer_id': sender_peer_id
+        }, room=target_sid)
+
+
+@socketio.on('toggle-camera')
+def handle_toggle_camera(data):
+    """Notify others about camera state change"""
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+    camera_enabled = data.get('camera_enabled')
+
+    meeting_participants = db.get_collection('meeting_participants')
+    meeting_participants.update_one(
+        {"peer_id": peer_id, "left_at": None},
+        {"$set": {"camera_enabled": camera_enabled}}
+    )
+
+    emit('camera-toggled', {
+        'peer_id': peer_id,
+        'camera_enabled': camera_enabled
+    }, room=meeting_code, skip_sid=request.sid)
+
+
+@socketio.on('toggle-microphone')
+def handle_toggle_microphone(data):
+    """Notify others about microphone state change"""
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+    microphone_enabled = data.get('microphone_enabled')
+
+    meeting_participants = db.get_collection('meeting_participants')
+    meeting_participants.update_one(
+        {"peer_id": peer_id, "left_at": None},
+        {"$set": {"microphone_enabled": microphone_enabled}}
+    )
+
+    emit('microphone-toggled', {
+        'peer_id': peer_id,
+        'microphone_enabled': microphone_enabled
+    }, room=meeting_code, skip_sid=request.sid)
+
+
+@socketio.on('start-screen-share')
+def handle_start_screen_share(data):
+    """User started screen sharing"""
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+
+    meeting_participants = db.get_collection('meeting_participants')
+    meeting_participants.update_one(
+        {"peer_id": peer_id, "left_at": None},
+        {"$set": {"screen_sharing_enabled": True}}
+    )
+
+    emit('screen-share-started', {
+        'peer_id': peer_id
+    }, room=meeting_code, skip_sid=request.sid)
+
+
+@socketio.on('stop-screen-share')
+def handle_stop_screen_share(data):
+    """User stopped screen sharing"""
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+
+    meeting_participants = db.get_collection('meeting_participants')
+    meeting_participants.update_one(
+        {"peer_id": peer_id, "left_at": None},
+        {"$set": {"screen_sharing_enabled": False}}
+    )
+
+    emit('screen-share-stopped', {
+        'peer_id': peer_id
+    }, room=meeting_code, skip_sid=request.sid)
+
+
+@socketio.on('chat-message')
+def handle_chat_message(data):
+    """Send chat message to all participants"""
+    meeting_code = data.get('meeting_code')
+    message = data.get('message')
+    peer_id = data.get('peer_id')
+    sender_name = data.get('sender_name')
+
+    meeting_participants = db.get_collection('meeting_participants')
+    meeting_chat = db.get_collection('meeting_chat')
+
+    participant = meeting_participants.find_one({"peer_id": peer_id})
+
+    if participant:
+        # Save to database
+        chat_msg = {
+            "meeting_id": participant['meeting_id'],
+            "participant_id": participant['_id'],
+            "message": message,
+            "message_type": "text",
+            "file_url": None,
+            "sent_at": datetime.utcnow()
+        }
+        meeting_chat.insert_one(chat_msg)
+
+        # Broadcast to room
+        emit('chat-message', {
+            'participant_id': str(participant['_id']),
+            'sender_name': sender_name,
+            'message': message,
+            'timestamp': datetime.utcnow().isoformat()
+        }, room=meeting_code)
+
+
+@socketio.on('raise-hand')
+def handle_raise_hand(data):
+    """Participant raises hand"""
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+    display_name = data.get('display_name')
+
+    emit('hand-raised', {
+        'peer_id': peer_id,
+        'display_name': display_name
+    }, room=meeting_code, skip_sid=request.sid)
+
+
+@socketio.on('lower-hand')
+def handle_lower_hand(data):
+    """Participant lowers hand"""
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+
+    emit('hand-lowered', {
+        'peer_id': peer_id
+    }, room=meeting_code, skip_sid=request.sid)
+
+
+@socketio.on('reaction')
+def handle_reaction(data):
+    """Participant sends emoji reaction"""
+    meeting_code = data.get('meeting_code')
+    peer_id = data.get('peer_id')
+    emoji = data.get('emoji')
+    display_name = data.get('display_name')
+
+    emit('reaction', {
+        'peer_id': peer_id,
+        'emoji': emoji,
+        'display_name': display_name
+    }, room=meeting_code, skip_sid=request.sid)
+
+
+@socketio.on('end-meeting-broadcast')
+def handle_end_meeting_broadcast(data):
+    """Host ends meeting - notify all participants"""
+    meeting_code = data.get('meeting_code')
+
+    emit('meeting-ended', {
+        'message': 'The host has ended the meeting'
+    }, room=meeting_code)
+
+    # Clean up active peers
+    if meeting_code in active_peers:
+        del active_peers[meeting_code]
