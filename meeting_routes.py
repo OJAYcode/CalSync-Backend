@@ -146,6 +146,10 @@ def create_meeting():
             invited_users:
               description: "List of user IDs to invite, or 'all'"
               example: ["607f1f77bcf86cd799439011"]
+            department_id:
+              type: string
+              description: "Department ID this meeting is for"
+              example: "507f1f77bcf86cd799439011"
     responses:
       201:
         description: Meeting created successfully
@@ -170,6 +174,7 @@ def create_meeting():
             "title": data.get('title', 'Untitled Meeting'),
             "description": data.get('description', ''),
             "host_user_id": ObjectId(user_id),
+            "department_id": data.get('department_id'),
             "scheduled_start": datetime.fromisoformat(data['scheduled_start']) if data.get('scheduled_start') else None,
             "scheduled_end": datetime.fromisoformat(data['scheduled_end']) if data.get('scheduled_end') else None,
             "status": "scheduled",

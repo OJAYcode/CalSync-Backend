@@ -466,6 +466,10 @@ def signup():
               enum: [employee, admin]
               default: employee
               example: "employee"
+            department:
+              type: string
+              description: "Department name the user belongs to"
+              example: "Engineering"
     responses:
       201:
         description: User created successfully
@@ -492,7 +496,8 @@ def signup():
             password=data['password'],
             first_name=data['first_name'],
             last_name=data['last_name'],
-            role=data.get('role', 'employee')
+            role=data.get('role', 'employee'),
+            department=data.get('department')
         )
         
         if result['success']:

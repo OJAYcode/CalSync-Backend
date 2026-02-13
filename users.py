@@ -29,7 +29,7 @@ class User:
             print(f"Password verification error: {e}")
             return False
     
-    def create_user(self, email, password, first_name, last_name, role='employee'):
+    def create_user(self, email, password, first_name, last_name, role='employee', department=None):
         """Create a new user"""
         try:
             # Check if user already exists
@@ -51,6 +51,7 @@ class User:
                 "first_name": first_name.strip(),
                 "last_name": last_name.strip(),
                 "role": role,
+                "department": department,
                 "is_active": True,
                 "push_subscription": None,
                 "created_at": datetime.utcnow(),
@@ -99,6 +100,7 @@ class User:
                     "first_name": user['first_name'],
                     "last_name": user['last_name'],
                     "role": user['role'],
+                    "department": user.get('department'),
                     "is_admin": user['role'] in ['admin', 'super_admin'],
                     "is_super_admin": user['role'] == 'super_admin',
                     "is_active": user.get('is_active', True),
@@ -134,6 +136,7 @@ class User:
                     "first_name": user['first_name'],
                     "last_name": user['last_name'],
                     "role": user['role'],
+                    "department": user.get('department'),
                     "is_admin": user['role'] in ['admin', 'super_admin'],
                     "is_super_admin": user['role'] == 'super_admin',
                     "is_active": user.get('is_active', True),
@@ -158,6 +161,7 @@ class User:
                 "first_name": user['first_name'],
                 "last_name": user['last_name'],
                 "role": user['role'],
+                "department": user.get('department'),
                 "is_active": user.get('is_active', True),
                 "created_at": user.get('created_at'),
                 "full_name": f"{user['first_name']} {user['last_name']}"
