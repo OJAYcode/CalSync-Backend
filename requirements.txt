@@ -15,5 +15,4 @@ pytz==2024.1
 flask-socketio==5.3.6
 python-socketio==5.11.0
 simple-websocket==1.0.0
-eventlet==0.35.1
 pandas>=2.0.0
