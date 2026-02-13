@@ -156,9 +156,9 @@ swagger_template = {
             "email": "support@calsync.com"
         }
     },
-    "host": "localhost:5000",
+    "host": os.getenv("RENDER_EXTERNAL_HOSTNAME", "localhost:5000"),
     "basePath": "/",
-    "schemes": ["http", "https"],
+    "schemes": ["https", "http"],
     "securityDefinitions": {
         "Bearer": {
             "type": "apiKey",
