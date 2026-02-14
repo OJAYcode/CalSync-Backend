@@ -14,7 +14,9 @@ class Event:
     
     def create_event(self, title, description, start_datetime, end_datetime, created_by,
                      timezone='UTC', invited_users=None, department_id=None, meeting_id=None,
-                     location=None, event_type='event', approval_status='approved'):
+                     location=None, event_type='event', approval_status='approved',
+                     category='other', is_all_day=False, recurrence='none',
+                     recurrence_end=None, color=None, is_private=False, meeting_link=None):
         """Create a new event
         
         Args:
@@ -65,6 +67,13 @@ class Event:
                 "meeting_id": meeting_id,
                 "location": location or "",
                 "event_type": event_type if meeting_id is None else "meeting",
+                "category": category or 'other',
+                "is_all_day": bool(is_all_day),
+                "recurrence": recurrence or 'none',
+                "recurrence_end": recurrence_end,
+                "color": color,
+                "is_private": bool(is_private),
+                "meeting_link": meeting_link,
                 "approval_status": approval_status,   # 'approved' | 'pending' | 'rejected'
                 "approved_by": None,
                 "approved_at": None,
@@ -158,19 +167,31 @@ class Event:
                     "description": event.get('description', ''),
                     "start_datetime": start_local.isoformat(),
                     "end_datetime": end_local.isoformat(),
+                    "start_time": start_local.isoformat(),
+                    "end_time": end_local.isoformat(),
                     "start_datetime_utc": event['start_datetime'],
                     "end_datetime_utc": event['end_datetime'],
                     "timezone": event_timezone,
                     "created_by": str(event['created_by']) if event.get('created_by') else None,
                     "created_at": event.get('created_at'),
+                    "updated_at": event.get('updated_at'),
                     "creator_name": f"{creator.get('first_name', '')} {creator.get('last_name', '')}".strip() if creator else None,
                     "creator_email": creator.get('email'),
                     "invited_users": event.get('invited_users', 'all'),
+                    "attendees": event.get('invited_users', 'all'),
                     "department_id": event.get('department_id'),
                     "meeting_id": event.get('meeting_id'),
                     "location": event.get('location', ''),
                     "event_type": event.get('event_type', 'event'),
-                    "approval_status": event.get('approval_status', 'approved')
+                    "category": event.get('category', 'other'),
+                    "is_all_day": event.get('is_all_day', False),
+                    "recurrence": event.get('recurrence', 'none'),
+                    "recurrence_end": event.get('recurrence_end'),
+                    "color": event.get('color'),
+                    "is_private": event.get('is_private', False),
+                    "meeting_link": event.get('meeting_link'),
+                    "approval_status": event.get('approval_status', 'approved'),
+                    "rejection_reason": event.get('rejection_reason'),
                 })
             
             return formatted_events
@@ -220,16 +241,28 @@ class Event:
                     "description": event.get('description', ''),
                     "start_datetime": event['start_datetime'],
                     "end_datetime": event['end_datetime'],
+                    "start_time": event['start_datetime'],
+                    "end_time": event['end_datetime'],
                     "created_by": str(event['created_by']) if event.get('created_by') else None,
                     "created_at": event.get('created_at'),
+                    "updated_at": event.get('updated_at'),
                     "creator_name": f"{creator.get('first_name', '')} {creator.get('last_name', '')}".strip() if creator else None,
                     "creator_email": creator.get('email'),
                     "invited_users": event.get('invited_users', 'all'),
+                    "attendees": event.get('invited_users', 'all'),
                     "department_id": event.get('department_id'),
                     "meeting_id": event.get('meeting_id'),
                     "location": event.get('location', ''),
                     "event_type": event.get('event_type', 'event'),
-                    "approval_status": event.get('approval_status', 'approved')
+                    "category": event.get('category', 'other'),
+                    "is_all_day": event.get('is_all_day', False),
+                    "recurrence": event.get('recurrence', 'none'),
+                    "recurrence_end": event.get('recurrence_end'),
+                    "color": event.get('color'),
+                    "is_private": event.get('is_private', False),
+                    "meeting_link": event.get('meeting_link'),
+                    "approval_status": event.get('approval_status', 'approved'),
+                    "rejection_reason": event.get('rejection_reason'),
                 }
             return None
             

@@ -39,6 +39,14 @@ except ImportError as e:
     MEETINGS_AVAILABLE = False
 
 try:
+    from api_routes import api_bp
+    API_ROUTES_AVAILABLE = True
+    print("\u2705 API extra routes loaded")
+except ImportError as e:
+    print(f"\u26a0\ufe0f API extra routes not available: {e}")
+    API_ROUTES_AVAILABLE = False
+
+try:
     from socketio_server import socketio
     SOCKETIO_AVAILABLE = True
     print("\u2705 Socket.IO server loaded")
@@ -104,6 +112,7 @@ except ImportError:
 load_dotenv('config.env')
 
 app = Flask(__name__)
+app.url_map.strict_slashes = False
 
 # JWT Configuration
 app.config['JWT_SECRET_KEY'] = os.getenv('SECRET_KEY', 'your_super_secret_key_here_change_this_in_production')
@@ -190,6 +199,10 @@ if SUPER_ADMIN_AVAILABLE:
 if MEETINGS_AVAILABLE:
     app.register_blueprint(meeting_bp)
     print("\u2705 Meetings blueprint registered")
+
+if API_ROUTES_AVAILABLE:
+    app.register_blueprint(api_bp)
+    print("\u2705 API extra routes blueprint registered")
 
 # Initialize Socket.IO with Flask app
 if SOCKETIO_AVAILABLE:
@@ -687,7 +700,13 @@ def get_events():
             pass
         
         events = event_model.get_all_events(user_timezone, user_id=current_user_id)
-        return jsonify(events), 200
+        # Pagination support
+        page = request.args.get('page', 1, type=int)
+        per_page = request.args.get('per_page', 50, type=int)
+        total = len(events)
+        start = (page - 1) * per_page
+        paginated = events[start:start + per_page]
+        return jsonify({'events': paginated, 'total': total, 'page': page, 'per_page': per_page}), 200
         
     except Exception as e:
         return jsonify({'error': str(e)}), 500
@@ -779,10 +798,7 @@ def create_event():
             try:
                 user_id = int(user_id)
             except ValueError:
-                return jsonify({'error': 'Invalid user ID format'}), 400
-        
-        # Get user data
-        print(f"🔍 Looking up user with ID: {user_id} (type: {type(user_id)})")
+                pass  # MongoDB ObjectId - keep as string
         user = user_model.get_user_by_id(user_id)
         print(f"🔍 User lookup result: {user}")
         
@@ -807,7 +823,14 @@ def create_event():
             print("❌ No request data")
             return jsonify({'error': 'No request data provided'}), 400
         
-        # Validate required fields
+        # Validate required fields - accept start_time/end_time and attendees aliases
+        if not data.get('start_datetime') and data.get('start_time'):
+            data['start_datetime'] = data['start_time']
+        if not data.get('end_datetime') and data.get('end_time'):
+            data['end_datetime'] = data['end_time']
+        if data.get('attendees') and not data.get('invited_users'):
+            data['invited_users'] = data['attendees']
+
         required_fields = ['title', 'start_datetime', 'end_datetime']
         for field in required_fields:
             if not data.get(field):
@@ -849,7 +872,14 @@ def create_event():
             meeting_id=data.get('meeting_id'),
             location=data.get('location'),
             event_type=data.get('event_type', 'event'),
-            approval_status=approval_status
+            approval_status=approval_status,
+            category=data.get('category', 'other'),
+            is_all_day=data.get('is_all_day', False),
+            recurrence=data.get('recurrence', 'none'),
+            recurrence_end=data.get('recurrence_end'),
+            color=data.get('color'),
+            is_private=data.get('is_private', False),
+            meeting_link=data.get('meeting_link'),
         )
         
         print(f"📊 Event creation result: {result}")
@@ -1049,7 +1079,7 @@ def reject_event(event_id):
         return jsonify({'error': str(e)}), 500
 
 
-@app.route('/events/<int:event_id>', methods=['GET'])
+@app.route('/events/<event_id>', methods=['GET'])
 def get_event(event_id):
     """Get event by ID"""
     try:
@@ -1077,7 +1107,7 @@ def get_event_stats():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@app.route('/events/<int:event_id>', methods=['DELETE'])
+@app.route('/events/<event_id>', methods=['DELETE'])
 @jwt_required()
 def delete_event(event_id):
     """Delete an event by ID (admin or event creator)"""
@@ -1093,8 +1123,7 @@ def delete_event(event_id):
                 user_id = int(user_id)
                 print(f"✅ Converted user_id to int: {user_id}")
             except ValueError:
-                print(f"❌ Failed to convert user_id to int: {user_id}")
-                return jsonify({'error': 'Invalid user ID format'}), 400
+                print(f"ℹ️ Using user_id as ObjectId string: {user_id}")
         
         user = user_model.get_user_by_id(user_id)
         if not user:
@@ -1197,7 +1226,7 @@ def change_password():
         if not user:
             return jsonify({'error': 'User not found'}), 404
         data = request.get_json()
-        old_password = data.get('old_password')
+        old_password = data.get('old_password') or data.get('current_password')
         new_password = data.get('new_password')
         if not old_password or not new_password:
             return jsonify({'error': 'Old and new password required'}), 400
@@ -1232,13 +1261,24 @@ def get_all_users():
             return jsonify({'error': 'Admin access required'}), 403
         
         users = user_model.get_all_users()
-        return jsonify(users), 200
+        # Pagination and search support
+        search = request.args.get('search', '').lower().strip()
+        if search:
+            users = [u for u in users if search in u.get('email', '').lower() or
+                     search in u.get('first_name', '').lower() or
+                     search in u.get('last_name', '').lower()]
+        page = request.args.get('page', 1, type=int)
+        per_page = request.args.get('per_page', 50, type=int)
+        total = len(users)
+        start = (page - 1) * per_page
+        paginated = users[start:start + per_page]
+        return jsonify({'users': paginated, 'total': total, 'page': page, 'per_page': per_page}), 200
         
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 # User Management Endpoints
-@app.route('/users/<int:user_id>/promote', methods=['POST'])
+@app.route('/users/<user_id>/promote', methods=['POST'])
 @jwt_required()
 def promote_user(user_id):
     """Promote user to admin (admin only)"""
@@ -1250,7 +1290,7 @@ def promote_user(user_id):
             return jsonify({'error': 'Admin access required'}), 403
         
         # Prevent self-promotion
-        if int(current_user_id) == user_id:
+        if str(current_user_id) == str(user_id):
             return jsonify({'error': 'Cannot promote yourself'}), 400
         
         result = user_model.promote_user(user_id)
@@ -1262,7 +1302,7 @@ def promote_user(user_id):
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@app.route('/users/<int:user_id>/demote', methods=['POST'])
+@app.route('/users/<user_id>/demote', methods=['POST'])
 @jwt_required()
 def demote_user(user_id):
     """Demote admin to employee (admin only)"""
@@ -1274,7 +1314,7 @@ def demote_user(user_id):
             return jsonify({'error': 'Admin access required'}), 403
         
         # Prevent self-demotion
-        if int(current_user_id) == user_id:
+        if str(current_user_id) == str(user_id):
             return jsonify({'error': 'Cannot demote yourself'}), 400
         
         result = user_model.demote_user(user_id)
@@ -1286,7 +1326,7 @@ def demote_user(user_id):
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@app.route('/users/<int:user_id>/deactivate', methods=['POST'])
+@app.route('/users/<user_id>/deactivate', methods=['POST'])
 @jwt_required()
 def deactivate_user(user_id):
     """Deactivate user (admin only)"""
@@ -1298,7 +1338,7 @@ def deactivate_user(user_id):
             return jsonify({'error': 'Admin access required'}), 403
         
         # Prevent self-deactivation
-        if int(current_user_id) == user_id:
+        if str(current_user_id) == str(user_id):
             return jsonify({'error': 'Cannot deactivate yourself'}), 400
         
         result = user_model.deactivate_user(user_id)
@@ -1310,7 +1350,7 @@ def deactivate_user(user_id):
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@app.route('/users/<int:user_id>/reactivate', methods=['POST'])
+@app.route('/users/<user_id>/reactivate', methods=['POST'])
 @jwt_required()
 def reactivate_user(user_id):
     """Reactivate user (admin only)"""
@@ -1469,7 +1509,7 @@ def add_department():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@app.route('/departments/<int:dept_id>', methods=['DELETE'])
+@app.route('/departments/<dept_id>', methods=['DELETE'])
 @jwt_required()
 def delete_department(dept_id):
     """Delete a department (admin only)"""
@@ -1571,7 +1611,7 @@ def create_department_feed():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
-@app.route('/department-feeds/<int:feed_id>', methods=['DELETE'])
+@app.route('/department-feeds/<feed_id>', methods=['DELETE'])
 @jwt_required()
 def delete_department_feed(feed_id):
     """Delete a department feed (admin only)"""
@@ -1777,13 +1817,13 @@ def get_notifications():
                 'event_end': event.get('end_datetime')
             })
         
-        return jsonify(formatted_notifications), 200
+        return jsonify({'notifications': formatted_notifications}), 200
         
     except Exception as e:
         print(f"❌ Error getting notifications: {e}")
-        return jsonify([]), 200
+        return jsonify({'notifications': []}), 200
 
-@app.route('/notifications/<int:notif_id>/read', methods=['POST'])
+@app.route('/notifications/<notif_id>/read', methods=['POST'])
 @jwt_required()
 def mark_notification_read(notif_id):
     """Mark a notification as read"""
