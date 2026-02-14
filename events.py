@@ -14,7 +14,7 @@ class Event:
     
     def create_event(self, title, description, start_datetime, end_datetime, created_by,
                      timezone='UTC', invited_users=None, department_id=None, meeting_id=None,
-                     location=None, event_type='event'):
+                     location=None, event_type='event', approval_status='approved'):
         """Create a new event
         
         Args:
@@ -65,6 +65,10 @@ class Event:
                 "meeting_id": meeting_id,
                 "location": location or "",
                 "event_type": event_type if meeting_id is None else "meeting",
+                "approval_status": approval_status,   # 'approved' | 'pending' | 'rejected'
+                "approved_by": None,
+                "approved_at": None,
+                "rejection_reason": None,
                 "created_at": datetime.utcnow(),
                 "updated_at": datetime.utcnow()
             }
@@ -105,8 +109,13 @@ class Event:
 
             # Aggregate events with user information
             pipeline = []
+            # Always exclude non-approved events from normal listing
+            approval_filter = {"approval_status": {"$ne": "pending"}}
             if match_stage:
-                pipeline.append({"$match": match_stage})
+                combined = {"$and": [match_stage, approval_filter]}
+                pipeline.append({"$match": combined})
+            else:
+                pipeline.append({"$match": approval_filter})
 
             pipeline += [
                 {
@@ -160,7 +169,8 @@ class Event:
                     "department_id": event.get('department_id'),
                     "meeting_id": event.get('meeting_id'),
                     "location": event.get('location', ''),
-                    "event_type": event.get('event_type', 'event')
+                    "event_type": event.get('event_type', 'event'),
+                    "approval_status": event.get('approval_status', 'approved')
                 })
             
             return formatted_events
@@ -218,7 +228,8 @@ class Event:
                     "department_id": event.get('department_id'),
                     "meeting_id": event.get('meeting_id'),
                     "location": event.get('location', ''),
-                    "event_type": event.get('event_type', 'event')
+                    "event_type": event.get('event_type', 'event'),
+                    "approval_status": event.get('approval_status', 'approved')
                 }
             return None
             
@@ -276,6 +287,129 @@ class Event:
         except Exception as e:
             print(f"Error deleting event: {str(e)}")
             return False
+
+    def get_pending_events(self):
+        """Get all events with approval_status='pending' (for admin review)"""
+        try:
+            pipeline = [
+                {"$match": {"approval_status": "pending"}},
+                {
+                    "$lookup": {
+                        "from": "users",
+                        "localField": "created_by",
+                        "foreignField": "_id",
+                        "as": "creator"
+                    }
+                },
+                {
+                    "$unwind": {
+                        "path": "$creator",
+                        "preserveNullAndEmptyArrays": True
+                    }
+                },
+                {"$sort": {"created_at": -1}}
+            ]
+
+            events = list(self.collection.aggregate(pipeline))
+            formatted = []
+            for event in events:
+                creator = event.get('creator', {})
+                formatted.append({
+                    "id": str(event['_id']),
+                    "title": event['title'],
+                    "description": event.get('description', ''),
+                    "start_datetime": event.get('start_datetime'),
+                    "end_datetime": event.get('end_datetime'),
+                    "timezone": event.get('timezone', 'UTC'),
+                    "created_by": str(event['created_by']) if event.get('created_by') else None,
+                    "creator_name": f"{creator.get('first_name', '')} {creator.get('last_name', '')}".strip() if creator else None,
+                    "creator_email": creator.get('email'),
+                    "invited_users": event.get('invited_users', 'all'),
+                    "department_id": event.get('department_id'),
+                    "location": event.get('location', ''),
+                    "event_type": event.get('event_type', 'event'),
+                    "approval_status": event.get('approval_status', 'approved'),
+                    "created_at": event.get('created_at'),
+                })
+            return formatted
+        except Exception as e:
+            print(f"Error getting pending events: {e}")
+            return []
+
+    def approve_event(self, event_id, approved_by):
+        """Approve a pending event"""
+        try:
+            if isinstance(event_id, str):
+                event_id = ObjectId(event_id)
+            result = self.collection.update_one(
+                {"_id": event_id, "approval_status": "pending"},
+                {"$set": {
+                    "approval_status": "approved",
+                    "approved_by": ObjectId(approved_by) if isinstance(approved_by, str) else approved_by,
+                    "approved_at": datetime.utcnow(),
+                    "updated_at": datetime.utcnow()
+                }}
+            )
+            if result.modified_count > 0:
+                return {"success": True, "message": "Event approved successfully"}
+            return {"success": False, "error": "Event not found or already processed"}
+        except Exception as e:
+            print(f"Error approving event: {e}")
+            return {"success": False, "error": str(e)}
+
+    def reject_event(self, event_id, rejected_by, reason=None):
+        """Reject a pending event"""
+        try:
+            if isinstance(event_id, str):
+                event_id = ObjectId(event_id)
+            result = self.collection.update_one(
+                {"_id": event_id, "approval_status": "pending"},
+                {"$set": {
+                    "approval_status": "rejected",
+                    "approved_by": ObjectId(rejected_by) if isinstance(rejected_by, str) else rejected_by,
+                    "approved_at": datetime.utcnow(),
+                    "rejection_reason": reason or "",
+                    "updated_at": datetime.utcnow()
+                }}
+            )
+            if result.modified_count > 0:
+                return {"success": True, "message": "Event rejected"}
+            return {"success": False, "error": "Event not found or already processed"}
+        except Exception as e:
+            print(f"Error rejecting event: {e}")
+            return {"success": False, "error": str(e)}
+
+    def get_my_pending_events(self, user_id):
+        """Get pending events created by a specific user"""
+        try:
+            if isinstance(user_id, str):
+                try:
+                    user_id = ObjectId(user_id)
+                except Exception:
+                    pass
+            pipeline = [
+                {"$match": {"created_by": user_id, "approval_status": "pending"}},
+                {"$sort": {"created_at": -1}}
+            ]
+            events = list(self.collection.aggregate(pipeline))
+            formatted = []
+            for event in events:
+                formatted.append({
+                    "id": str(event['_id']),
+                    "title": event['title'],
+                    "description": event.get('description', ''),
+                    "start_datetime": event.get('start_datetime'),
+                    "end_datetime": event.get('end_datetime'),
+                    "timezone": event.get('timezone', 'UTC'),
+                    "location": event.get('location', ''),
+                    "event_type": event.get('event_type', 'event'),
+                    "approval_status": event.get('approval_status'),
+                    "created_at": event.get('created_at'),
+                })
+            return formatted
+        except Exception as e:
+            print(f"Error getting user pending events: {e}")
+            return []
 
 # Global event model instance
 event_model = Event()

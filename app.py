@@ -827,6 +827,15 @@ def create_event():
         print(f"🕐 Start datetime (local): {data['start_datetime']} -> UTC: {start_datetime_utc}")
         print(f"🕐 End datetime (local): {data['end_datetime']} -> UTC: {end_datetime_utc}")
         
+        # Determine approval status based on user role
+        user_role = user.get('role', 'employee')
+        if user_role in ['admin', 'super_admin']:
+            approval_status = 'approved'
+        else:
+            approval_status = 'pending'
+        
+        print(f"📋 Approval status for role '{user_role}': {approval_status}")
+        
         # Create event with UTC times
         result = event_model.create_event(
             title=data['title'],
@@ -839,17 +848,24 @@ def create_event():
             department_id=data.get('department_id'),
             meeting_id=data.get('meeting_id'),
             location=data.get('location'),
-            event_type=data.get('event_type', 'event')
+            event_type=data.get('event_type', 'event'),
+            approval_status=approval_status
         )
         
         print(f"📊 Event creation result: {result}")
         
         if result['success']:
-            # Handle reminders/notifications – default 30 min AND 15 min before
-            reminders = data.get('reminders', [30, 15])
-            invited = data.get('invited_users')
-            create_notifications_for_event(result['event_id'], data['start_datetime'], reminders, invited)
-            return jsonify(result), 201
+            if approval_status == 'approved':
+                # Only create notifications for approved events
+                reminders = data.get('reminders', [30, 15])
+                invited = data.get('invited_users')
+                create_notifications_for_event(result['event_id'], data['start_datetime'], reminders, invited)
+            
+            response = dict(result)
+            response['approval_status'] = approval_status
+            if approval_status == 'pending':
+                response['message'] = 'Event submitted for approval. An admin will review it.'
+            return jsonify(response), 201
         else:
             return jsonify({'error': result['error']}), 400
             
@@ -859,6 +875,179 @@ def create_event():
         import traceback
         print(f"❌ Traceback: {traceback.format_exc()}")
         return jsonify({'error': str(e)}), 500
+
+@app.route('/events/pending', methods=['GET'])
+@jwt_required()
+def get_pending_events():
+    """
+    Get Pending Events (Admin/Super Admin only)
+    ---
+    tags:
+      - Event Approval
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: List of events awaiting approval
+      403:
+        description: Access denied – admin role required
+    """
+    try:
+        user_id = get_jwt_identity()
+        if isinstance(user_id, str):
+            try:
+                user_id = int(user_id)
+            except ValueError:
+                pass
+        user = user_model.get_user_by_id(user_id)
+        if not user:
+            return jsonify({'error': 'User not found'}), 404
+        if user.get('role') not in ['admin', 'super_admin']:
+            return jsonify({'error': 'Access denied. Only admins can view pending events'}), 403
+        pending = event_model.get_pending_events()
+        return jsonify(pending), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/events/my-pending', methods=['GET'])
+@jwt_required()
+def get_my_pending_events():
+    """
+    Get My Pending Events (for employees to track their submissions)
+    ---
+    tags:
+      - Event Approval
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: List of the current user's pending events
+    """
+    try:
+        user_id = get_jwt_identity()
+        if isinstance(user_id, str):
+            try:
+                user_id = int(user_id)
+            except ValueError:
+                pass
+        pending = event_model.get_my_pending_events(user_id)
+        return jsonify(pending), 200
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/events/<event_id>/approve', methods=['POST'])
+@jwt_required()
+def approve_event(event_id):
+    """
+    Approve a Pending Event (Admin/Super Admin only)
+    ---
+    tags:
+      - Event Approval
+    security:
+      - Bearer: []
+    parameters:
+      - in: path
+        name: event_id
+        required: true
+        type: string
+    responses:
+      200:
+        description: Event approved
+      403:
+        description: Access denied
+      404:
+        description: Event not found or already processed
+    """
+    try:
+        user_id = get_jwt_identity()
+        if isinstance(user_id, str):
+            try:
+                user_id = int(user_id)
+            except ValueError:
+                pass
+        user = user_model.get_user_by_id(user_id)
+        if not user:
+            return jsonify({'error': 'User not found'}), 404
+        if user.get('role') not in ['admin', 'super_admin']:
+            return jsonify({'error': 'Access denied. Only admins can approve events'}), 403
+
+        result = event_model.approve_event(event_id, user['id'])
+        if result['success']:
+            # Now create notifications for the newly approved event
+            event = event_model.get_event_by_id(event_id)
+            if event:
+                try:
+                    create_notifications_for_event(
+                        event['id'],
+                        event['start_datetime'],
+                        [30, 15],
+                        event.get('invited_users')
+                    )
+                except Exception as notif_err:
+                    print(f"⚠️ Notification creation after approval failed: {notif_err}")
+            return jsonify(result), 200
+        else:
+            return jsonify({'error': result['error']}), 404
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/events/<event_id>/reject', methods=['POST'])
+@jwt_required()
+def reject_event(event_id):
+    """
+    Reject a Pending Event (Admin/Super Admin only)
+    ---
+    tags:
+      - Event Approval
+    security:
+      - Bearer: []
+    parameters:
+      - in: path
+        name: event_id
+        required: true
+        type: string
+      - in: body
+        name: body
+        schema:
+          type: object
+          properties:
+            reason:
+              type: string
+              example: "Not aligned with department schedule"
+    responses:
+      200:
+        description: Event rejected
+      403:
+        description: Access denied
+      404:
+        description: Event not found or already processed
+    """
+    try:
+        user_id = get_jwt_identity()
+        if isinstance(user_id, str):
+            try:
+                user_id = int(user_id)
+            except ValueError:
+                pass
+        user = user_model.get_user_by_id(user_id)
+        if not user:
+            return jsonify({'error': 'User not found'}), 404
+        if user.get('role') not in ['admin', 'super_admin']:
+            return jsonify({'error': 'Access denied. Only admins can reject events'}), 403
+
+        data = request.get_json() or {}
+        reason = data.get('reason', '')
+        result = event_model.reject_event(event_id, user['id'], reason)
+        if result['success']:
+            return jsonify(result), 200
+        else:
+            return jsonify({'error': result['error']}), 404
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
 
 @app.route('/events/<int:event_id>', methods=['GET'])
 def get_event(event_id):
