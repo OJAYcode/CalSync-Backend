@@ -5,6 +5,7 @@ Handles user signup, login, and authentication
 """
 
 import bcrypt
+import hashlib
 from database import db
 from datetime import datetime
 from bson import ObjectId
@@ -20,11 +21,25 @@ class User:
     
     @staticmethod
     def verify_password(password, hashed_password):
-        """Verify password against hash"""
+        """Verify password against hash - supports both bcrypt and legacy SHA-256 formats"""
         try:
             if isinstance(hashed_password, str):
-                hashed_password = hashed_password.encode('utf-8')
-            return bcrypt.checkpw(password.encode('utf-8'), hashed_password)
+                hashed_password_bytes = hashed_password.encode('utf-8')
+            else:
+                hashed_password_bytes = hashed_password
+            
+            # Check if it's a bcrypt hash (starts with $2b$, $2a$, or $2y$)
+            if hashed_password_bytes.startswith(b'$2'):
+                return bcrypt.checkpw(password.encode('utf-8'), hashed_password_bytes)
+            
+            # Legacy format: salt$hash where hash = SHA256(password + salt)
+            hashed_str = hashed_password_bytes.decode('utf-8') if isinstance(hashed_password_bytes, bytes) else str(hashed_password)
+            if '$' in hashed_str:
+                salt, stored_hash = hashed_str.split('$', 1)
+                computed_hash = hashlib.sha256((password + salt).encode()).hexdigest()
+                return computed_hash == stored_hash
+            
+            return False
         except Exception as e:
             print(f"Password verification error: {e}")
             return False
@@ -85,6 +100,21 @@ class User:
             # Verify password
             if not self.verify_password(password, user['password_hash']):
                 return {"success": False, "error": "Invalid email or password"}
+            
+            # Auto-upgrade legacy SHA-256 hash to bcrypt
+            raw_hash = user['password_hash']
+            if isinstance(raw_hash, bytes):
+                raw_hash = raw_hash.decode('utf-8', errors='replace')
+            if not raw_hash.startswith('$2'):
+                try:
+                    new_hash = self.hash_password(password)
+                    self.collection.update_one(
+                        {"_id": user['_id']},
+                        {"$set": {"password_hash": new_hash}}
+                    )
+                    print(f"Upgraded password hash to bcrypt for {email}")
+                except Exception as upgrade_err:
+                    print(f"Hash upgrade failed (non-critical): {upgrade_err}")
             
             # Track last login
             self.collection.update_one(
