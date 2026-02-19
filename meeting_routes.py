@@ -249,9 +249,9 @@ def create_meeting():
             'join_url': join_url
         }
         if calendar_event_id:
+            resp['calendar_event_id'] = calendar_event_id
         
-        print(f"✅ Returning response with meeting_code: {meeting_code}")            resp['calendar_event_id'] = calendar_event_id
-
+        print(f"✅ Returning response with meeting_code: {meeting_code}")
         return jsonify(resp), 201
 
     except Exception as e:
