@@ -69,11 +69,18 @@ def _create_meeting_notifications(event_id, start_datetime, reminders, invited_u
 
 def generate_meeting_code():
     """Generate unique 10-character meeting code"""
-    meetings = db.get_collection('meetings')
-    while True:
-        code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=10))
-        if not meetings.find_one({"meeting_code": code}):
-            return code
+    try:
+        meetings = db.get_collection('meetings')
+        max_attempts = 100
+        for attempt in range(max_attempts):
+            code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=10))
+            if not meetings.find_one({"meeting_code": code}):
+                print(f"✅ Generated unique meeting code: {code} (attempt {attempt + 1})")
+                return code
+        raise Exception(f"Failed to generate unique meeting code after {max_attempts} attempts")
+    except Exception as e:
+        print(f"❌ Error generating meeting code: {e}")
+        raise
 
 
 def serialize_meeting(meeting):
@@ -162,7 +169,13 @@ def create_meeting():
         user_id = get_jwt_identity()
         data = request.get_json()
 
+        # Generate meeting code with explicit logging
         meeting_code = generate_meeting_code()
+        print(f"✅ Generated meeting code: {meeting_code}")
+        
+        # Ensure meeting_code is not None
+        if not meeting_code:
+            raise ValueError("Failed to generate meeting code")
 
         # Hash password if provided
         password_hash = None
@@ -193,6 +206,7 @@ def create_meeting():
         meetings = db.get_collection('meetings')
         result = meetings.insert_one(meeting)
         meeting_id_str = str(result.inserted_id)
+        print(f"✅ Meeting inserted with ID: {meeting_id_str}, code: {meeting_code}")
 
         frontend_url = os.getenv('FRONTEND_URL', 'http://localhost:3000')
         join_url = f"{frontend_url}/meeting/{meeting_code}"
@@ -235,7 +249,8 @@ def create_meeting():
             'join_url': join_url
         }
         if calendar_event_id:
-            resp['calendar_event_id'] = calendar_event_id
+        
+        print(f"✅ Returning response with meeting_code: {meeting_code}")            resp['calendar_event_id'] = calendar_event_id
 
         return jsonify(resp), 201
 
