@@ -1705,6 +1705,8 @@ def health_check():
             'database': 'mongodb',
             'database_name': os.getenv('MONGODB_NAME', 'calsync_db'),
             'departments_count': dept_count,
+            'socketio': 'available' if SOCKETIO_AVAILABLE else 'not available',
+            'socketio_async_mode': socketio.async_mode if SOCKETIO_AVAILABLE else None,
             'message': 'Calendar App API is running'
         }), 200
     except Exception as e:
@@ -1712,6 +1714,7 @@ def health_check():
             'status': 'unhealthy',
             'database': 'mongodb',
             'database_name': os.getenv('MONGODB_NAME', 'calsync_db'),
+            'socketio': 'available' if SOCKETIO_AVAILABLE else 'not available',
             'error': str(e),
             'message': 'Database connection failed'
         }), 500
