@@ -2456,7 +2456,14 @@ if __name__ == '__main__':
     
     port = int(os.environ.get('PORT', 5000))
     debug = os.environ.get('FLASK_ENV', 'development') == 'development'
-    app.run(host='0.0.0.0', debug=debug, port=port)
+    
+    # Use socketio.run() instead of app.run() to enable WebSocket/Socket.IO support
+    if SOCKETIO_AVAILABLE:
+        print("🔌 Starting server with Socket.IO support for WebRTC signaling...")
+        socketio.run(app, host='0.0.0.0', debug=debug, port=port, allow_unsafe_werkzeug=True)
+    else:
+        print("⚠️ Socket.IO not available - starting without video meeting support")
+        app.run(host='0.0.0.0', debug=debug, port=port)
 
 # Add startup message for Railway (moved to safer location)
 def print_startup_info():

@@ -10,7 +10,15 @@ from database import db
 from bson import ObjectId
 from datetime import datetime
 
-socketio = SocketIO(cors_allowed_origins="*", async_mode='threading')
+# Initialize Socket.IO with eventlet for production WebSocket support
+socketio = SocketIO(
+    cors_allowed_origins="*",
+    async_mode='eventlet',  # Use eventlet for better WebSocket support in production
+    logger=True,
+    engineio_logger=True,
+    ping_timeout=60,
+    ping_interval=25
+)
 
 # Store active peer connections: { meeting_code: { peer_id: { user_id, socket_id, display_name } } }
 active_peers = {}
@@ -18,13 +26,23 @@ active_peers = {}
 
 @socketio.on('connect')
 def handle_connect():
-    print(f"✅ Client connected: {request.sid}")
+    print(f"✅ [Socket.IO] Client connected: {request.sid}")
+    print(f"   Origin: {request.headers.get('Origin', 'Unknown')}")
+    print(f"   User-Agent: {request.headers.get('User-Agent', 'Unknown')[:50]}...")
     emit('connected', {'sid': request.sid})
+
+
+@socketio.on_error_default
+def default_error_handler(e):
+    """Handle Socket.IO errors"""
+    print(f"❌ [Socket.IO] Error: {str(e)}")
+    print(f"   Request SID: {request.sid}")
+    return {'error': str(e)}
 
 
 @socketio.on('disconnect')
 def handle_disconnect():
-    print(f"❌ Client disconnected: {request.sid}")
+    print(f"❌ [Socket.IO] Client disconnected: {request.sid}")
     meeting_participants = db.get_collection('meeting_participants')
 
     # Find and remove from active peers
@@ -71,6 +89,8 @@ def handle_join_meeting(data):
     peer_id = data.get('peer_id')
     user_id = data.get('user_id')
     display_name = data.get('display_name')
+    
+    print(f"🚪 [Socket.IO] join-meeting: {display_name} ({peer_id}) joining {meeting_code}")
 
     meetings = db.get_collection('meetings')
     meeting_participants = db.get_collection('meeting_participants')
@@ -124,6 +144,7 @@ def handle_join_meeting(data):
         for pid, info in active_peers[meeting_code].items()
         if pid != peer_id
     ]
+    print(f"   → Sending {len(existing_peers)} existing participants to {display_name}")
     emit('existing-participants', {'participants': existing_peers})
 
 
@@ -174,13 +195,18 @@ def handle_webrtc_offer(data):
     offer = data.get('offer')
     sender_peer_id = data.get('sender_peer_id')
     meeting_code = data.get('meeting_code')
+    
+    print(f"📞 [WebRTC] Offer from {sender_peer_id} → {target_peer_id} in {meeting_code}")
 
     if meeting_code in active_peers and target_peer_id in active_peers[meeting_code]:
         target_sid = active_peers[meeting_code][target_peer_id]['socket_id']
+        print(f"   ✅ Forwarding offer to socket {target_sid}")
         emit('webrtc-offer', {
             'offer': offer,
             'sender_peer_id': sender_peer_id
         }, room=target_sid)
+    else:
+        print(f"   ❌ Target peer {target_peer_id} not found in meeting {meeting_code}")
 
 
 @socketio.on('webrtc-answer')
@@ -190,13 +216,18 @@ def handle_webrtc_answer(data):
     answer = data.get('answer')
     sender_peer_id = data.get('sender_peer_id')
     meeting_code = data.get('meeting_code')
+    
+    print(f"📞 [WebRTC] Answer from {sender_peer_id} → {target_peer_id} in {meeting_code}")
 
     if meeting_code in active_peers and target_peer_id in active_peers[meeting_code]:
         target_sid = active_peers[meeting_code][target_peer_id]['socket_id']
+        print(f"   ✅ Forwarding answer to socket {target_sid}")
         emit('webrtc-answer', {
             'answer': answer,
             'sender_peer_id': sender_peer_id
         }, room=target_sid)
+    else:
+        print(f"   ❌ Target peer {target_peer_id} not found in meeting {meeting_code}")
 
 
 @socketio.on('webrtc-ice-candidate')
@@ -206,6 +237,8 @@ def handle_ice_candidate(data):
     candidate = data.get('candidate')
     sender_peer_id = data.get('sender_peer_id')
     meeting_code = data.get('meeting_code')
+    
+    print(f"🧊 [WebRTC] ICE candidate from {sender_peer_id} → {target_peer_id}")
 
     if meeting_code in active_peers and target_peer_id in active_peers[meeting_code]:
         target_sid = active_peers[meeting_code][target_peer_id]['socket_id']
@@ -213,6 +246,8 @@ def handle_ice_candidate(data):
             'candidate': candidate,
             'sender_peer_id': sender_peer_id
         }, room=target_sid)
+    else:
+        print(f"   ❌ Target peer {target_peer_id} not found")
 
 
 @socketio.on('toggle-camera')
