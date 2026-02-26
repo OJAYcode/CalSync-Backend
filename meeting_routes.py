@@ -394,6 +394,9 @@ def join_meeting(meeting_code):
         }), 200
 
     except Exception as e:
+        print(f"❌ Error in join_meeting for {meeting_code}: {str(e)}")
+        import traceback
+        traceback.print_exc()
         return jsonify({'error': str(e)}), 500
 
 
