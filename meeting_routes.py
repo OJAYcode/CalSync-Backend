@@ -338,10 +338,14 @@ def join_meeting(meeting_code):
         description: Meeting not found
     """
     try:
+        print(f"\n🔐 [REST API] Join meeting request for: {meeting_code}")
         data = request.get_json() or {}
         user_id = data.get('user_id')
         guest_name = data.get('guest_name')
         password = data.get('password')
+        
+        print(f"   User ID: {user_id}")
+        print(f"   Guest Name: {guest_name}")
 
         meetings = db.get_collection('meetings')
         meeting_participants = db.get_collection('meeting_participants')
@@ -1392,5 +1396,51 @@ def send_reaction(meeting_code):
             'participant_id': participant_id
         }), 200
 
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ============================================================================
+# DEBUGGING ENDPOINTS
+# ============================================================================
+
+@meeting_bp.route('/meetings/<meeting_code>/debug/active-peers', methods=['GET'])
+def debug_active_peers(meeting_code):
+    """Debug endpoint to see active Socket.IO peers in a meeting
+    ---
+    tags:
+      - Meetings
+    parameters:
+      - in: path
+        name: meeting_code
+        type: string
+        required: true
+    responses:
+      200:
+        description: Active peers information
+    """
+    try:
+        # Import the active_peers from socketio_server
+        from socketio_server import get_active_peers
+        
+        active_peers = get_active_peers()
+        meeting_peers = active_peers.get(meeting_code, {})
+        
+        return jsonify({
+            'meeting_code': meeting_code,
+            'active_peer_count': len(meeting_peers),
+            'peers': [
+                {
+                    'peer_id': peer_id,
+                    'display_name': info.get('display_name'),
+                    'user_id': info.get('user_id'),
+                    'socket_id': info.get('socket_id')
+                }
+                for peer_id, info in meeting_peers.items()
+            ],
+            'all_meetings': list(active_peers.keys()),
+            'total_meetings_with_peers': len(active_peers)
+        }), 200
+        
     except Exception as e:
         return jsonify({'error': str(e)}), 500

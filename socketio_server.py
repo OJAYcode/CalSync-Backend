@@ -4,7 +4,7 @@ Socket.IO Signaling Server for CalSync Video Conferencing
 Handles WebRTC signaling, participant tracking, and real-time chat
 """
 
-from flask_socketio import SocketIO, emit, join_room, leave_room
+from flask_socketio import SocketIO, emit, join_room, leave_room, rooms
 from flask import request
 from database import db
 from bson import ObjectId
@@ -22,6 +22,11 @@ socketio = SocketIO(
 
 # Store active peer connections: { meeting_code: { peer_id: { user_id, socket_id, display_name } } }
 active_peers = {}
+
+
+def get_active_peers():
+    """Helper function to get active peers (for debugging)"""
+    return active_peers
 
 
 @socketio.on('connect')
@@ -85,67 +90,97 @@ def handle_join_meeting(data):
     User joins a meeting room
     data = { meeting_code, user_id, peer_id, display_name }
     """
-    meeting_code = data.get('meeting_code')
-    peer_id = data.get('peer_id')
-    user_id = data.get('user_id')
-    display_name = data.get('display_name')
-    
-    print(f"🚪 [Socket.IO] join-meeting: {display_name} ({peer_id}) joining {meeting_code}")
+    try:
+        meeting_code = data.get('meeting_code')
+        peer_id = data.get('peer_id')
+        user_id = data.get('user_id')
+        display_name = data.get('display_name', 'Guest')
+        
+        print(f"🚪 [Socket.IO] join-meeting received:")
+        print(f"   Meeting Code: {meeting_code}")
+        print(f"   Peer ID: {peer_id}")
+        print(f"   User ID: {user_id}")
+        print(f"   Display Name: {display_name}")
+        print(f"   Socket ID: {request.sid}")
 
-    meetings = db.get_collection('meetings')
-    meeting_participants = db.get_collection('meeting_participants')
+        if not meeting_code or not peer_id:
+            print(f"   ❌ Missing required fields: meeting_code={meeting_code}, peer_id={peer_id}")
+            emit('error', {'message': 'Missing meeting_code or peer_id'})
+            return
 
-    # Validate meeting exists
-    meeting = meetings.find_one({"meeting_code": meeting_code})
-    if not meeting:
-        emit('error', {'message': 'Meeting not found'})
-        return
+        meetings = db.get_collection('meetings')
+        meeting_participants = db.get_collection('meeting_participants')
 
-    # Create participant record
-    participant_doc = {
-        "meeting_id": meeting['_id'],
-        "user_id": ObjectId(user_id) if user_id else None,
-        "guest_name": display_name if not user_id else None,
-        "peer_id": peer_id,
-        "joined_at": datetime.utcnow(),
-        "left_at": None,
-        "duration_seconds": None,
-        "is_host": (str(meeting['host_user_id']) == str(user_id)) if user_id else False,
-        "is_moderator": False,
-        "camera_enabled": True,
-        "microphone_enabled": True,
-        "screen_sharing_enabled": False
-    }
+        # Validate meeting exists
+        meeting = meetings.find_one({"meeting_code": meeting_code})
+        if not meeting:
+            print(f"   ❌ Meeting not found: {meeting_code}")
+            emit('error', {'message': 'Meeting not found'})
+            return
+        
+        print(f"   ✅ Meeting found: {meeting.get('title')}")
 
-    meeting_participants.insert_one(participant_doc)
+        # Create participant record
+        participant_doc = {
+            "meeting_id": meeting['_id'],
+            "user_id": ObjectId(user_id) if user_id else None,
+            "guest_name": display_name if not user_id else None,
+            "peer_id": peer_id,
+            "joined_at": datetime.utcnow(),
+            "left_at": None,
+            "duration_seconds": None,
+            "is_host": (str(meeting['host_user_id']) == str(user_id)) if user_id else False,
+            "is_moderator": False,
+            "camera_enabled": True,
+            "microphone_enabled": True,
+            "screen_sharing_enabled": False
+        }
 
-    # Join Socket.IO room
-    join_room(meeting_code)
+        meeting_participants.insert_one(participant_doc)
+        print(f"   ✅ Participant record created")
 
-    # Store peer info
-    if meeting_code not in active_peers:
-        active_peers[meeting_code] = {}
-    active_peers[meeting_code][peer_id] = {
-        'user_id': user_id,
-        'socket_id': request.sid,
-        'display_name': display_name
-    }
+        # Join Socket.IO room
+        join_room(meeting_code)
+        print(f"   ✅ Joined Socket.IO room: {meeting_code}")
 
-    # Notify existing participants
-    emit('user-joined', {
-        'peer_id': peer_id,
-        'user_id': user_id,
-        'display_name': display_name
-    }, room=meeting_code, skip_sid=request.sid)
+        # Store peer info
+        if meeting_code not in active_peers:
+            active_peers[meeting_code] = {}
+        active_peers[meeting_code][peer_id] = {
+            'user_id': user_id,
+            'socket_id': request.sid,
+            'display_name': display_name
+        }
+        print(f"   ✅ Stored peer info. Total in room: {len(active_peers[meeting_code])}")
 
-    # Send list of existing participants to new user
-    existing_peers = [
-        {'peer_id': pid, 'user_id': info['user_id'], 'display_name': info['display_name']}
-        for pid, info in active_peers[meeting_code].items()
-        if pid != peer_id
-    ]
-    print(f"   → Sending {len(existing_peers)} existing participants to {display_name}")
-    emit('existing-participants', {'participants': existing_peers})
+        # Get existing participants BEFORE adding current user
+        existing_peers = [
+            {'peer_id': pid, 'user_id': info['user_id'], 'display_name': info['display_name']}
+            for pid, info in active_peers[meeting_code].items()
+            if pid != peer_id
+        ]
+        
+        # Send list of existing participants to new user
+        print(f"   → Sending {len(existing_peers)} existing participants to {display_name}")
+        if existing_peers:
+            print(f"   → Existing peers: {[p['display_name'] for p in existing_peers]}")
+        emit('existing-participants', {'participants': existing_peers})
+
+        # Notify existing participants about new user
+        print(f"   → Broadcasting 'user-joined' to room {meeting_code} (excluding {request.sid})")
+        emit('user-joined', {
+            'peer_id': peer_id,
+            'user_id': user_id,
+            'display_name': display_name
+        }, room=meeting_code, skip_sid=request.sid)
+        
+        print(f"   ✅ Join complete for {display_name}")
+        
+    except Exception as e:
+        print(f"❌ [Socket.IO] Error in join-meeting: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        emit('error', {'message': f'Failed to join meeting: {str(e)}'})
 
 
 @socketio.on('leave-meeting')
