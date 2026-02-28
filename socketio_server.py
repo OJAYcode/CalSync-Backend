@@ -37,11 +37,20 @@ def handle_connect():
     emit('connected', {'sid': request.sid})
 
 
+@socketio.on('ping-test')
+def handle_ping_test(data):
+    """Test event to verify Socket.IO is working"""
+    print(f"🏓 [Socket.IO] Received ping-test: {data}")
+    emit('pong-test', {'message': 'Backend received your ping!', 'data': data})
+
+
 @socketio.on_error_default
 def default_error_handler(e):
     """Handle Socket.IO errors"""
     print(f"❌ [Socket.IO] Error: {str(e)}")
     print(f"   Request SID: {request.sid}")
+    import traceback
+    traceback.print_exc()
     return {'error': str(e)}
 
 
